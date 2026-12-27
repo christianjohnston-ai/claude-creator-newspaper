@@ -1,6 +1,6 @@
 ---
 name: creator-newspaper
-description: Use when the person says "make my newspaper", "morning paper", "my paper", "what did my creators post", "set up my newspaper", "add a creator to my newspaper", or asks for a digest of the new reels from the Instagram or TikTok creators they follow. Pulls each creator's new public reels through Apify (cost shown and capped by a monthly limit before every run), downloads and transcribes each video on this computer, pulls frames and a contact sheet that Claude looks at, measures each reel at 3 days against that creator's median views, and prints one offline HTML newspaper per edition with nothing repeated between editions. First run interviews the person and sets everything up.
+description: Use when the person says "make my newspaper", "morning paper", "my paper", "what did my creators post", "set up my newspaper", "add a creator to my newspaper", "what are the top 10 posts I should film today", "what should I film", "what is crowded in my niche", or asks for a digest of the new reels from the Instagram or TikTok creators they follow. Pulls each creator's new public reels through Apify (cost shown and capped by a monthly limit before every run), downloads and transcribes each video on this computer, pulls frames and a contact sheet that Claude looks at, measures each reel at 3 days against that creator's median views, adds the industry news of the last 48 hours, marks topics that are already crowded, and prints one offline HTML newspaper per edition with nothing repeated between editions. Then answers questions from everything it saved. First run interviews the person and sets everything up.
 ---
 
 # Creator Newspaper
@@ -25,6 +25,7 @@ Run every script from HOME: `cd <HOME> && python3 scripts/<name>.py`.
 | `data/` | `reels.json`, `readings.json` (every reading with its time), `labels.json` (frozen labels), `history.json`, `spend.json`, `state.json` |
 | `runs/<date>/` | one fetch: `raw/` actor output, `videos/`, `watch/<reel>/` (transcript, frames, contact sheet), `measure.json`, `editorial.json` |
 | `editions/<date>.html` | the printed papers |
+| `ideas/<date>.md` | the "what should I film" answers |
 
 ## First run: set up (when there is no config.json or no .env)
 
@@ -49,9 +50,13 @@ wait for them to say it worked before the next step. Plain words, no long dashes
    limit into config.json and run `python3 scripts/fetch.py --budget` and show them the math: how many
    reel readings that buys a month, and about how many creators it covers. Each reel is read twice
    (when new, then at 3 days), and a new creator's last 30 reels are read once as the baseline.
-4. Which creators, within that number (handles, or profile links; `@` is fine).
-5. How far back the first paper goes (suggest 3 days): `first_window_days`.
-6. Confirm where the skill lives: `~/.claude/skills/creator-newspaper` works in every project;
+4. Which creators, within that number (handles, or profile links; `@` is fine). Aim for 15 to 25 who are winning in the
+   niche right now. If they gave fewer, search the web for more, show each with a link and one line on why, and add only
+   the ones they pick.
+5. Industry news: 3 to 6 search words for their niche (product names, companies, the topic), into `news.topics`. News is
+   free and does not touch the Apify budget.
+6. How far back the first paper goes (suggest 3 days): `first_window_days`.
+7. Confirm where the skill lives: `~/.claude/skills/creator-newspaper` works in every project;
    `.claude/skills/creator-newspaper` inside one project works only there. Their data stays beside it.
 Copy `config.example.json` to `config.json`, fill it in, and show it to them. Test: they say it is right.
 
@@ -95,22 +100,33 @@ their OK, then make the first paper with the steps below.
    changes) and makes one contact sheet per reel.
 3. **Measure.** `python3 scripts/measure.py` labels every reel that has its 3-day reading and prints
    each label with the median it was compared with and how many reels that came from.
-4. **Brief.** `python3 scripts/brief.py` lists every reel in the coming edition with its numbers, label,
+4. **News.** `python3 scripts/news.py` collects the last 48 hours of stories on `news.topics` (free). Then use web search
+   for what people in the niche are posting on X in the same two days: search each topic with `site:x.com`, open what you
+   find, and keep a post only if you can read it and its date. X has no free feed, so say so if nothing opened.
+5. **Brief.** `python3 scripts/brief.py` lists every reel in the coming edition with its numbers, label,
    transcript start and the paths of its contact sheet, tile map and hook frame, and writes
    `runs/<run>/editorial_template.json`.
-5. **Look and read.** Open every contact sheet with the Read tool (it is an image) and read its tile
+6. **Look and read.** Open every contact sheet with the Read tool (it is an image) and read its tile
    map (`contact_sheet.txt`: which tile is which second). For each Breakout also open the hook frame
    at full size. Read the transcripts (`brief.py --full` prints them whole).
-6. **Write** `runs/<run>/editorial.json` from the template. Rules:
+7. **Write** `runs/<run>/editorial.json` from the template. Rules:
    - `headline` and `lead_story`: the most important thing that happened in their niche since the
      last paper, and why it matters for what they want to learn. Blank lines split paragraphs.
      `lead_reel_keys` lists the reels the story is about.
+   - `industry_news`: the 3 to 6 stories this niche should talk about today, biggest first. Skip listicles, stock news and
+     anything that would not make a video. Each has `headline`, `what_happened` (1 or 2 plain sentences), `why_film` (the
+     angle for this person's audience) and `covered_by` (keys of saved reels that already talk about it, `[]` when none:
+     check, it is the most useful line in the paper). From the feed: add its `news_id`. Found by web search or on X:
+     leave `news_id` out and add `source_name`, `source_url`, `published_at` (YYYY-MM-DD) and `source_quote`, one
+     sentence copied from the page that backs the story. If nothing matters today, leave the list empty and say why in
+     `news_skipped`.
    - `breakouts`: one per Breakout key. `hook_quote` is the first spoken words, copied word for word
      from the transcript (the template pre-fills its first 14 words; trim, never reword).
      `why_it_worked`: 1 to 3 sentences on the mechanism you can see or hear (the opening picture, the
      claim in the first second, the pattern break, the payoff), never "great content" or "high energy".
    - `themes`: ideas two or more creators landed on. Each has `name`, `summary`, `reel_keys` (from two
-     or more creators) and `angles` (one line per reel on how that creator's angle differs). Set
+     or more creators) and `angles` (one line per reel on how that creator's angle differs). A theme with 3 or more creators
+     is printed as already crowded, so put every reel on that idea in its `reel_keys`. Set
      `"returning": true` only when an earlier edition had a theme with the same name. With one
      creator, or no shared idea, leave `themes` empty: the paper says so.
    - `reel_notes`: for every watched new reel, at least `hook` (first words and first picture) and
@@ -121,12 +137,30 @@ their OK, then make the first paper with the steps below.
      earlier reels are printed by the script itself.
    - Numbers: copy them from the brief. Anything you cannot trace to a reading, label, transcript or
      caption will be refused. No long dashes anywhere (use commas, periods or hyphens).
-7. **Check, then print.** `python3 scripts/render.py --check` lists every problem; fix them in
+8. **Check, then print.** `python3 scripts/render.py --check` lists every problem; fix them in
    editorial.json and check again. Then `python3 scripts/render.py` prints `editions/<date>.html`.
-8. **Tell them** the file path first, then 2 or 3 lines: the headline, how many new reels, any
+9. **Tell them** the file path first, then 2 or 3 lines: the headline, how many new reels, any
    Breakouts, and the Apify cost of the runs in this edition. On a Mac, `open "<path>"` opens it.
 
 The first time, ask what they would change about the paper and adjust the writing until they like it.
+
+## Answer questions from the paper ("what are the top 10 posts that I should film today, and why?")
+
+1. If the newest edition is not from today, say so and offer to make today's paper first. Answer from what is saved if
+   they would rather not wait.
+2. `python3 scripts/ask.py` prints everything saved in one read: the news and who covered it, the crowded topics, every
+   recent reel with how it did against its creator's usual, and ideas already suggested. `--days 30` goes further back;
+   `--reel KEY` prints one reel in full. Read the full transcript of every reel you lean on.
+3. Rank ideas by, in this order: proof (a reel that beat its creator's usual on the same idea), timing (news from the last
+   48 hours that few or none of their creators have covered), room (not a crowded topic, or a crowded one with an angle
+   nobody took), and fit with their niche. An idea with no proof and no news behind it does not make the list. If fewer
+   than 10 pass, give fewer and say so.
+4. For each idea: a title, the first line they say on camera, the proof (link and numbers from `ask.py`, or the news
+   source), why today, and the angle nobody has taken. Numbers are copied, never estimated. Never promise views.
+5. Save it to the `ideas/<date>.md` path `ask.py` prints, one `## ` heading per idea, and give them the path.
+
+Any other question ("what hooks are working", "who covered this first") works the same way: run `ask.py`, answer from it,
+and link the reel or source behind each claim.
 
 ## Add or remove a creator
 Edit `creators` in config.json. A new creator gets its 30-reel baseline on the next fetch (the
@@ -145,10 +179,15 @@ estimate shows the cost first). Removing a creator keeps its saved data; it just
 | `no speech-to-text tool installed` | `.venv` missing or the package not installed | setup step 4.3 |
 | `NOT PRINTED. editorial.json has N problem(s)` | a number, quote or entry does not match the data | fix each listed line, run `render.py --check` again |
 
-## Run it every night (only if the person asks)
-On a Mac: `python3 scripts/schedule.py install --at 04:30` sets up a launchd job that runs fetch,
-watch and measure each night (log in `logs/nightly.log`). In the morning "make my newspaper" finds
-the work done and only writes and prints. The Mac has to be on; if it is asleep at that time, macOS
+## Run it every morning by itself (only if the person asks)
+On a Mac there are two ways. Make one paper together first, so they know what it looks like and what it costs.
+- `python3 scripts/schedule.py install --at 04:30 --write`: the paper is printed and open when they wake up. After the
+  collecting steps it starts Claude Code in the background on their own Claude plan, so it uses some of their plan's
+  limit every night. In that run Claude can use this skill's scripts, read files, search the web and write inside
+  this folder only.
+- without `--write`: it runs fetch, watch, measure and news each night, and "make my newspaper" in the morning finds
+  the work done and only writes and prints.
+Both keep a log in `logs/nightly.log` and stay inside the monthly Apify limit. The Mac has to be on; if it is asleep at that time, macOS
 runs the job when it wakes. Check it: `python3 scripts/schedule.py status`. Turn it off:
 `python3 scripts/schedule.py remove`. Show them the off command when you set it up.
 

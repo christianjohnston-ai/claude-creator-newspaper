@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import fmt_age, fmt_int, home, load_config, resolve_run, run_main, runs_dir, write_json  # noqa: E402
+from common import fmt_age, fmt_int, home, load_config, read_json, resolve_run, run_main, runs_dir, write_json  # noqa: E402
 from render import NAMES, select_edition  # noqa: E402
 from measure import status_text  # noqa: E402
 
@@ -36,7 +36,13 @@ def main() -> int:
     if ed["breakouts"]:
         print("Breakouts (each needs hook_quote + why_it_worked): %s" % ", ".join(ed["breakouts"]))
     template = {"headline": "", "lead_story": "", "lead_reel_keys": [],
-                "breakouts": [], "themes": [], "reel_notes": {}, "since_last": []}
+                "industry_news": [], "breakouts": [], "themes": [], "reel_notes": {}, "since_last": []}
+    news = read_json(runs_dir() / run_id / "news.json", {}) or {}
+    if news.get("items"):
+        print("Industry news collected: %d stories (scripts/news.py prints them; pick what matters, then look for X posts "
+              "with web search)" % len(news["items"]))
+    else:
+        print("NO INDUSTRY NEWS YET: run python3 scripts/news.py before writing")
     for k in ed["keys"]:
         r = ed["reels"][k]
         w = ed["watch"].get(k) or {}

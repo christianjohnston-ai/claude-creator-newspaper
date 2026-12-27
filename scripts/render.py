@@ -8,6 +8,7 @@ script checks that file against the saved data and refuses to print when:
   - a quoted hook is not word for word in that reel's transcript or caption
   - a breakout, or a watched reel, has no entry
   - a theme does not name reels from two or more creators
+  - an industry news story has no source link, no recent date, or a number its source does not have
   - any text has a long dash (U+2014 or U+2013)
 Then it writes editions/<date>.html and records what was shown in data/history.json,
 so nothing repeats in a later edition unless something new happened to it.
@@ -285,6 +286,45 @@ def check_editorial(cfg: Dict[str, Any], ed: Dict[str, Any], e: Dict[str, Any], 
                 errs.append("%s: marked returning, but no earlier edition had a theme named %r"
                             % (where, t.get("name")))
 
+    news_items = {n["id"]: n for n in (ed.get("news") or {}).get("items", [])}
+    stories = e.get("industry_news", []) or []
+    if news_items and not stories and not str(e.get("news_skipped", "")).strip():
+        errs.append("industry_news is empty, but news.py found %d stories. Pick the ones that matter to this niche, "
+                    "or say why there are none in news_skipped" % len(news_items))
+    for i, s in enumerate(stories):
+        where = "industry_news[%d]" % i
+        for f in ("headline", "what_happened", "why_film"):
+            if not str(s.get(f, "")).strip():
+                errs.append("%s: %s is empty" % (where, f))
+        a = Allowed().merge(g)
+        if s.get("news_id"):
+            src = news_items.get(s["news_id"])
+            if not src:
+                errs.append("%s: news_id %r is not in this run's news.json" % (where, s["news_id"]))
+                continue
+            text_numbers(src["title"], a)
+            a.add_exact(src.get("points"))
+        else:  # found by web search: it has to carry its own proof
+            if not re.match(r"https?://[^\s/]+\.[^\s]+$", str(s.get("source_url", ""))):
+                errs.append("%s: needs a news_id, or a source_url that opens the story" % where)
+            for f in ("source_name", "source_quote"):
+                if not str(s.get(f, "")).strip():
+                    errs.append("%s: %s is empty (copy the sentence from the source that backs the story)" % (where, f))
+            when = parse_time(s.get("published_at"))
+            age = (now_utc() - when).total_seconds() / 3600.0 if when else None
+            # a day of slack: a date without a clock time reads as midnight UTC
+            if age is None or age < -24 or age > int(cfg["news"]["hours"]) + 24:
+                errs.append("%s: published_at %r must be a date within the last %d hours"
+                            % (where, s.get("published_at"), int(cfg["news"]["hours"])))
+        text_numbers(s.get("source_quote", ""), a)
+        for k in s.get("covered_by") or []:
+            if k not in ed["reels"]:
+                errs.append("%s: covered_by has %r, which is not a saved reel" % (where, k))
+            else:
+                a = a.merge(reel_allowed(k, ed))
+        for f in ("headline", "what_happened", "why_film"):
+            nums(s.get(f, ""), a, "%s.%s" % (where, f))
+
     notes = e.get("reel_notes", {}) or {}
     for k, n in notes.items():
         if not known(k, "reel_notes"):
@@ -328,7 +368,7 @@ h2.kicker{font:700 12px/1 var(--sans);letter-spacing:1.6px;text-transform:upperc
 margin:36px 0 12px;padding-top:12px;border-top:1px solid var(--rule)}
 .headline{font-size:clamp(28px,5vw,46px);line-height:1.12;margin:4px 0 14px;font-weight:700}
 .lead{columns:2 300px;column-gap:28px;font-size:18px}.lead p{margin:0 0 12px}
-.lead p:first-child::first-letter{float:left;font-size:58px;line-height:.9;padding:4px 8px 0 0;font-weight:700}
+.lead:not(.nocap) p:first-child::first-letter{float:left;font-size:58px;line-height:.9;padding:4px 8px 0 0;font-weight:700}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.chip{font:12px/1.2 var(--sans);background:var(--chip);
 padding:5px 9px;border-radius:999px;color:var(--ink);text-decoration:none}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
@@ -483,13 +523,35 @@ def build_html(cfg: Dict[str, Any], ed: Dict[str, Any], e: Dict[str, Any], editi
     # 1. Headline and lead story
     add('<h2 class="kicker">The lead</h2><div class="headline">%s</div>' % esc(e.get("headline", "")))
     paras = [p.strip() for p in re.split(r"\n\s*\n", str(e.get("lead_story", ""))) if p.strip()]
-    add('<div class="lead">%s</div>' % "".join("<p>%s</p>" % esc(p) for p in paras))
+    add('<div class="lead%s">%s</div>' % ("" if paras and paras[0][0].isalnum() else " nocap", "".join("<p>%s</p>" % esc(p) for p in paras)))
     lk = e.get("lead_reel_keys") or []
     if lk:
         add('<div class="chips">%s</div>' % "".join(
             '<a class="chip" href="#%s">@%s: %s</a>' % (anchor(k), esc(ed["reels"][k]["creator"]),
                                                        esc((ed["reels"][k].get("caption") or k)[:48]))
             for k in lk if k in ed["reels"]))
+
+    # 1b. Industry news: what happened outside the creators' feeds, and whether anyone tracked has covered it
+    add('<h2 class="kicker">Industry news to talk about today</h2>')
+    news_items = {n["id"]: n for n in (ed.get("news") or {}).get("items", [])}
+    stories = e.get("industry_news") or []
+    if not stories:
+        add('<p class="empty">%s</p>' % esc(e.get("news_skipped") or "No news was collected for this paper."))
+    else:
+        add('<div class="grid">')
+        for s in stories:
+            src = news_items.get(s.get("news_id")) or {"url": s.get("source_url"), "source": s.get("source_name"),
+                                                       "published_at": s.get("published_at")}
+            when = parse_time(src.get("published_at"))
+            who = sorted({ed["reels"][k]["creator"] for k in (s.get("covered_by") or []) if k in ed["reels"]})
+            lane = ('<span class="pill p-young">already covered by %s</span>' % esc(", ".join("@" + w for w in who))) if who \
+                else '<span class="pill p-Above">none of your creators has covered it</span>'
+            add('<article class="card"><h3>%s</h3><div class="meta">%s%s</div><p>%s</p><p class="why"><b>Your angle:</b> %s</p>%s'
+                '<p><a class="open" href="%s" target="_blank" rel="noopener">Open the source</a></p></article>'
+                % (esc(s.get("headline")), esc(src.get("source")),
+                   (" &middot; %s" % esc(when.astimezone().strftime("%b %d").replace(" 0", " "))) if when else "",
+                   esc(s.get("what_happened")), esc(s.get("why_film")), lane, esc(src.get("url"))))
+        add("</div>")
 
     # 2. Breaking out
     add('<h2 class="kicker">Breaking out</h2>')
@@ -524,6 +586,13 @@ def build_html(cfg: Dict[str, Any], ed: Dict[str, Any], e: Dict[str, Any], editi
     themes = e.get("themes") or []
     if not themes:
         add('<p class="empty">No idea showed up from two or more creators this time.</p>')
+
+    def on_it(t):
+        return len({(ed["reels"][k]["platform"], ed["reels"][k]["creator"]) for k in t.get("reel_keys") or [] if k in ed["reels"]})
+    crowded = [t for t in themes if on_it(t) >= int(cfg["crowded_creators"])]
+    if crowded:
+        add('<p class="desk"><b>Already crowded, film these only with a new angle:</b> %s.</p>'
+            % esc(", ".join("%s (%d creators)" % (t.get("name", ""), on_it(t)) for t in crowded)))
     for t in themes:
         add('<article class="card" style="margin-bottom:14px"><h3>%s%s</h3><p>%s</p><ul class="notes">%s</ul></article>'
             % (esc(t.get("name", "")), " <span class=\"pill p-young\">back again</span>" if t.get("returning") else "",
@@ -595,6 +664,7 @@ def main() -> int:
     cfg = load_config()
     run_id = resolve_run(args.run)
     ed = select_edition(cfg)
+    ed["news"] = read_json(runs_dir() / run_id / "news.json", {}) or {}
     hist = ed["history"]
     edition_no = len(hist.get("editions", [])) + 1
     today = _dt.datetime.now().astimezone().date()
@@ -618,6 +688,7 @@ def main() -> int:
     for rid in pend:
         f = read_json(runs_dir() / rid / "fetch.json", {}) or {}
         problems.extend(f.get("problems", []))
+        problems.extend((read_json(runs_dir() / rid / "news.json", {}) or {}).get("problems", []))
         cost += float(f.get("charged_usd") or 0.0)
     for k in ed["new_keys"]:
         w = ed["reels"][k].get("watch") or {}

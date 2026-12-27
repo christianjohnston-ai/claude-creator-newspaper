@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Run the night shift by itself on a Mac (launchd). Only set this up if the person asks.
 
-  python3 scripts/schedule.py run                  the night shift: fetch, watch, measure
+  python3 scripts/schedule.py run                  the night shift: fetch, watch, measure, news
+  python3 scripts/schedule.py run --write          the same, then Claude Code writes and prints the paper
   python3 scripts/schedule.py install --at 04:30   run it every night at 04:30
+  python3 scripts/schedule.py install --at 04:30 --write   the paper is printed when you wake up
   python3 scripts/schedule.py install --at 04:30 --print   show the job file, install nothing
   python3 scripts/schedule.py status               is it installed, and the last log lines
   python3 scripts/schedule.py remove               turn it off and delete the job file
 
-The night shift pulls, downloads, transcribes and measures, so the morning only needs
-Claude to read and write: say "make my newspaper" and it prints the paper from what is
-ready. The Mac must be on: if it is asleep at that time, macOS runs the job when it wakes.
+Without --write, the morning only needs Claude to read and write: say "make my newspaper"
+and it prints the paper from what is ready. With --write, Claude Code does that part too, in
+the background, on your own Claude plan. It may run this skill's scripts, read files, search
+the web, and write inside this folder only. The Mac must be on: if it is asleep at that time, macOS runs the job when it wakes.
 """
 from __future__ import annotations
 
@@ -28,11 +31,41 @@ LABEL = "com.creator-newspaper.nightly"
 PLIST = Path.home() / "Library" / "LaunchAgents" / (LABEL + ".plist")
 
 
+WRITE_PROMPT = ("Read SKILL.md in this folder and make my newspaper. The night shift already ran fetch.py, watch.py, "
+                "measure.py and news.py, so start at the brief step. Nobody is at the keyboard: ask nothing, run every "
+                "script as python3 scripts/<name>.py from this folder, and finish by printing the edition.")
+
+
+def claude_bin() -> str:
+    # launchd starts with a bare PATH, so install saves where claude was found.
+    return os.environ.get("CLAUDE_BIN") or shutil.which("claude") or ""
+
+
+def write_paper(env) -> int:
+    exe = claude_bin()
+    if not exe:
+        print("== Claude Code was not found, so the paper is not written; say \"make my newspaper\" in the morning", flush=True)
+        return 6
+    before = set((home() / "editions").glob("*.html"))
+    # acceptEdits accepts file edits inside the working folder only; everything not listed is refused, not asked.
+    r = subprocess.run([exe, "-p", WRITE_PROMPT, "--permission-mode", "acceptEdits", "--allowedTools",
+                        "Read", "Glob", "Grep", "WebSearch", "WebFetch", "Bash(python3 scripts/*)"],
+                       cwd=str(home()), env=env, stdin=subprocess.DEVNULL)
+    new = sorted(set((home() / "editions").glob("*.html")) - before)
+    if not new:
+        print("== Claude Code stopped with code %d and no paper was printed" % r.returncode, flush=True)
+        return r.returncode or 7
+    print("== paper printed: %s" % new[-1], flush=True)
+    if sys.platform == "darwin":
+        subprocess.run(["open", str(new[-1])])
+    return 0
+
+
 def log_path() -> Path:
     return home() / "logs" / "nightly.log"
 
 
-def cmd_run(_args) -> int:
+def cmd_run(args) -> int:
     log_path().parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     for step in ("fetch.py", "watch.py", "measure.py"):
@@ -41,11 +74,17 @@ def cmd_run(_args) -> int:
         if r.returncode != 0:
             print("== %s stopped with code %d; the rest waits for the morning" % (step, r.returncode), flush=True)
             return r.returncode
+    # News is free and optional: a feed that is down must not cost the reader the paper.
+    print("== news.py", flush=True)
+    subprocess.run([sys.executable, str(SCRIPTS_DIR / "news.py")], env=env)
+    if args.write:
+        print("== writing the paper", flush=True)
+        return write_paper(env)
     print("== night shift done; say \"make my newspaper\" in Claude Code", flush=True)
     return 0
 
 
-def plist_for(hour: int, minute: int) -> dict:
+def plist_for(hour: int, minute: int, write: bool = False) -> dict:
     path_dirs = []
     for tool in ("ffmpeg", "git"):
         p = shutil.which(tool)
@@ -55,9 +94,11 @@ def plist_for(hour: int, minute: int) -> dict:
     env = {"PATH": ":".join(path_dirs)}
     if os.environ.get("CREATOR_NEWSPAPER_HOME"):
         env["CREATOR_NEWSPAPER_HOME"] = os.environ["CREATOR_NEWSPAPER_HOME"]
+    if write:
+        env["CLAUDE_BIN"] = claude_bin()
     return {
         "Label": LABEL,
-        "ProgramArguments": [sys.executable, str(SCRIPTS_DIR / "schedule.py"), "run"],
+        "ProgramArguments": [sys.executable, str(SCRIPTS_DIR / "schedule.py"), "run"] + (["--write"] if write else []),
         "StartCalendarInterval": {"Hour": hour, "Minute": minute},
         "StandardOutPath": str(log_path()),
         "StandardErrorPath": str(log_path()),
@@ -79,7 +120,9 @@ def cmd_install(args) -> int:
         assert 0 <= hh < 24 and 0 <= mm < 60
     except (ValueError, AssertionError):
         raise UserError("--at must look like 04:30")
-    data = plistlib.dumps(plist_for(hh, mm))
+    if args.write and not claude_bin():
+        raise UserError("Claude Code was not found on this Mac's PATH, so it cannot write the paper by itself.")
+    data = plistlib.dumps(plist_for(hh, mm, args.write))
     if args.print:
         sys.stdout.write(data.decode("utf-8"))
         return 0
@@ -126,10 +169,12 @@ def cmd_status(_args) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("run")
+    r = sub.add_parser("run")
+    r.add_argument("--write", action="store_true", help="also have Claude Code write and print the paper")
     i = sub.add_parser("install")
     i.add_argument("--at", default="04:30")
     i.add_argument("--print", action="store_true")
+    i.add_argument("--write", action="store_true", help="also have Claude Code write and print the paper")
     sub.add_parser("remove")
     sub.add_parser("status")
     a = ap.parse_args()

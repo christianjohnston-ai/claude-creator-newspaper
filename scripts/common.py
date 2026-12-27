@@ -103,7 +103,7 @@ DEFAULTS: Dict[str, Any] = {
         "early_multiple": 3.0,
     },
     "prices_usd": {
-        "checked_on": "2026-11-10",
+        "checked_on": "2026-12-27",
         "instagram": {
             "actor": "apify/instagram-reel-scraper",
             "per_reel": 0.0026,
@@ -126,6 +126,8 @@ DEFAULTS: Dict[str, Any] = {
         "max_scene_frames": 12,
         "frame_width": 360,
     },
+    "news": {"topics": [], "hours": 48, "max_per_topic": 8, "hacker_news": True},
+    "crowded_creators": 3,
     "keep_videos_days": 7,
 }
 
